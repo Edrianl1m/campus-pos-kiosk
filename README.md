@@ -17,6 +17,7 @@ IT415 – Application Development and Emerging Technologies, Practical Examinati
 5. **Payment Successful**: transaction number, method, amount, amount paid, change
 6. **Receipt**: digital receipt with reference, date, items, totals and payment details
 7. **New Transaction**: clears the order and payment and returns to Item Selection
+8. **Sales History** (top-right **Sales** button): totals for today and all time, a list of every saved sale, and **Export CSV**
 
 ## Computation rules
 
@@ -41,9 +42,17 @@ IT415 – Application Development and Emerging Technologies, Practical Examinati
 ## Technology and data storage
 
 - Plain HTML, CSS and JavaScript. No framework, no build step, no backend.
-- Product data is hard-coded in `js/app.js`. The menu is small and fixed, so a database adds no value here.
-- Each completed sale is copied into its own transaction record, so the receipt always shows what was actually paid.
-- The transaction counter (`TXN-YYYY-00001`, `-00002`, …) is saved in the browser's Local Storage so numbers stay unique after a reload.
+- **Database: IndexedDB** (built into the browser), wrapped in `js/db.js`. No server or account needed, and it works offline.
+
+  | Object store   | Key      | Holds                                                    |
+  | -------------- | -------- | -------------------------------------------------------- |
+  | `products`     | `id`     | The menu. Seeded from the defaults in `js/app.js` on first run |
+  | `transactions` | `number` | Every completed sale: date, method, items, total, paid, change |
+  | `meta`         | `key`    | The transaction counter (`TXN-YYYY-00001`, `-00002`, …)  |
+
+- Each completed sale is copied into its own transaction record and saved, so the receipt always shows what was actually paid and the sale stays in the history.
+- Data is stored per device and per browser. Clearing the browser's site data erases it, so export the CSV regularly. If storage is blocked, the kiosk still works and keeps sales in memory for that session.
+- To inspect the data: browser DevTools → Application → IndexedDB → `campus-pos-kiosk`.
 - Installable Progressive Web App (`manifest.webmanifest`, `sw.js`). It opens full-screen like a kiosk and keeps working offline once loaded.
 
 ## Project structure
@@ -51,7 +60,8 @@ IT415 – Application Development and Emerging Technologies, Practical Examinati
 ```
 index.html            Screens (markup only)
 css/style.css         Layout, touch sizing, light/dark theme
-js/app.js             Products, cart, calculations, payments, receipt
+js/db.js              Kiosk database (IndexedDB): products, sales, counter
+js/app.js             Products, cart, calculations, payments, receipt, sales history
 manifest.webmanifest  PWA settings (full-screen kiosk)
 sw.js                 Offline cache
 vercel.json           Vercel hosting settings

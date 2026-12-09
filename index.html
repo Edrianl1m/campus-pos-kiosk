@@ -21,7 +21,10 @@
       <span class="brand-mark" aria-hidden="true">DNSC</span>
       <div><strong>DNSC Campus Store</strong><span>Self-service kiosk</span></div>
     </div>
-    <ol class="steps" id="steps" aria-label="Checkout progress"></ol>
+    <div class="topbar-right">
+      <ol class="steps" id="steps" aria-label="Checkout progress"></ol>
+      <button class="history-btn" data-action="open-history" aria-label="Sales history"><span data-icon="history"></span><span class="history-btn-text">Sales</span></button>
+    </div>
   </header>
 
   <main>
@@ -221,11 +224,36 @@
         </div>
       </div>
     </section>
+
+    <!-- SALES HISTORY: completed sales saved in the kiosk database -->
+    <section id="screen-history" class="screen" hidden>
+      <div class="narrow">
+        <h1 class="h1" tabindex="-1">Sales history</h1>
+        <p class="lede">Every completed transaction is saved on this kiosk, even after a reload or while offline.</p>
+        <div class="stats">
+          <div class="panel stat"><span>Sales today</span><strong id="hist-today-count">0</strong></div>
+          <div class="panel stat"><span>Revenue today</span><strong id="hist-today-total">₱0.00</strong></div>
+          <div class="panel stat"><span>All sales</span><strong id="hist-all-count">0</strong></div>
+          <div class="panel stat"><span>All revenue</span><strong id="hist-all-total">₱0.00</strong></div>
+        </div>
+        <div class="table-wrap">
+          <table class="review-table history-table">
+            <thead><tr><th>Transaction No.</th><th>Date</th><th>Method</th><th class="qty">Items</th><th class="num">Total</th></tr></thead>
+            <tbody id="history-body"></tbody>
+          </table>
+        </div>
+        <div class="action-row">
+          <button class="btn btn-outline btn-lg" data-action="close-history"><span data-icon="arrowLeft"></span>Back to kiosk</button>
+          <button class="btn btn-accent btn-lg" data-action="export-csv" id="btn-export"><span data-icon="download"></span>Export CSV</button>
+        </div>
+      </div>
+    </section>
   </main>
 </div>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<script src="js/db.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

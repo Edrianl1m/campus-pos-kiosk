@@ -3,11 +3,11 @@
 
   /* =========================================================
      DATA
-     Hard-coded product list. A small kiosk menu like this does
-     not need a database; prices live in one place.
+     Default menu. On first run it is saved to the kiosk database
+     (js/db.js, IndexedDB); after that the menu is read from there.
      ========================================================= */
   // Product photos live in images/products/. If a photo is missing, the card shows its icon instead.
-  const PRODUCTS = [
+  const DEFAULT_PRODUCTS = [
     { id: 'coffee',    name: 'Coffee',        price: 45, category: 'Drinks', icon: 'coffee',   tint: 'orange', image: 'images/products/coffee.png' },
     { id: 'sandwich',  name: 'Sandwich',      price: 50, category: 'Food',   icon: 'sandwich', tint: 'yellow', image: 'images/products/sandwich.png' },
     { id: 'softdrink', name: 'Soft Drink',    price: 35, category: 'Drinks', icon: 'soda',     tint: 'red', image: 'images/products/soda.png' },
@@ -15,12 +15,12 @@
     { id: 'water',     name: 'Bottled Water', price: 20, category: 'Drinks', icon: 'bottle',   tint: 'blue', image: 'images/products/water.png' },
     { id: 'chocolate', name: 'Chocolate',     price: 25, category: 'Snacks', icon: 'choco',    tint: 'brown', image: 'images/products/chocolate.png' }
   ];
+  let PRODUCTS = DEFAULT_PRODUCTS.slice();
   const CATEGORIES = ['All', 'Drinks', 'Food', 'Snacks'];
   const MAX_QTY = 20;              // per item, keeps orders realistic
   const MAX_CASH_DIGITS = 6;       // up to ₱999,999
   const QUICK_BILLS = [200, 500, 1000];
   const METHOD_NAMES = { cash: 'Cash', qr: 'QR Payment', card: 'Credit/Debit Card' };
-  const TXN_KEY = 'campus-store-pos:txn-seq';
 
   /* =========================================================
      STATE — everything the kiosk knows lives here.
@@ -32,7 +32,7 @@
     cashInput: '',         // digits typed on the keypad
     cashTried: false,      // show validation only after Pay Now is pressed
     qrRef: '',
-    busy: false,           // true while a simulated QR/card payment is processing
+    busy: false,           // true while a payment is processing or being saved
     transaction: null      // snapshot of the completed sale (used by success + receipt)
   };
 
@@ -68,17 +68,9 @@
   }
 
   // Sequential transaction numbers (TXN-2026-00001, -00002, …).
-  // The counter is kept in this browser's storage so numbers stay unique across reloads;
-  // if storage is unavailable, an in-memory counter still keeps them unique for this session.
-  let memorySeq = 0;
-  function nextTransactionNumber() {
-    let seq = memorySeq + 1;
-    try {
-      const stored = parseInt(localStorage.getItem(TXN_KEY), 10);
-      if (stored >= seq) seq = stored + 1;
-      localStorage.setItem(TXN_KEY, String(seq));
-    } catch (e) { /* storage blocked: fall back to memory */ }
-    memorySeq = seq;
+  // The counter lives in the kiosk database so numbers stay unique across reloads.
+  async function nextTransactionNumber() {
+    const seq = await KioskDB.nextSequence();
     return 'TXN-' + new Date().getFullYear() + '-' + String(seq).padStart(5, '0');
   }
 
@@ -106,7 +98,9 @@
     card: s('<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19M6.5 15h4"/>', 2),
     alert: s('<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/>', 2.2),
     backspace: s('<path d="M21 5H9l-6 7 6 7h12z"/><path d="M12.5 9.5l5 5M17.5 9.5l-5 5"/>', 2),
-    receipt: s('<path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21z"/><path d="M9 8h6M9 12h6M9 16h3"/>', 2)
+    receipt: s('<path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21z"/><path d="M9 8h6M9 12h6M9 16h3"/>', 2),
+    history: s('<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6"/><path d="M3.5 4v4.5H8"/><path d="M12 7.5V12l3 2"/>', 2),
+    download: s('<path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/>', 2)
   };
 
   /* =========================================================
@@ -161,7 +155,8 @@
   const STEP_STATE = {
     order: [0, 0], review: [1, 1],
     method: [2, 2], cash: [2, 2], qr: [2, 2], card: [2, 2],
-    success: [3, -1], receipt: [3, 3]
+    success: [3, -1], receipt: [3, 3],
+    history: [0, -1]
   };
   const RENDER = {};
 
@@ -433,20 +428,27 @@
      The order is copied into a transaction record so the receipt
      shows exactly what was paid for.
      ========================================================= */
-  function completePayment(method, amountPaid) {
+  let saving = false;
+  async function completePayment(method, amountPaid) {
     const total = orderTotal(state.cart);
-    if (state.cart.length === 0 || amountPaid < total) return;   // safety net: never record an invalid sale
-    state.transaction = {
-      number: nextTransactionNumber(),
-      date: new Date(),
-      method: METHOD_NAMES[method],
-      items: state.cart.map((l) => ({ ...l })),
-      total,
-      amountPaid,
-      change: amountPaid - total     // QR and card: paid = total, so change = ₱0.00
-    };
-    go('success');
-    toast('Transaction completed successfully');
+    if (saving || state.cart.length === 0 || amountPaid < total) return;   // safety net: never record an invalid or double sale
+    saving = true;
+    try {
+      state.transaction = {
+        number: await nextTransactionNumber(),
+        date: new Date(),
+        method: METHOD_NAMES[method],
+        items: state.cart.map((l) => ({ ...l })),
+        total,
+        amountPaid,
+        change: amountPaid - total     // QR and card: paid = total, so change = ₱0.00
+      };
+      const stored = await KioskDB.saveTransaction(state.transaction);   // record the sale in the database
+      go('success');
+      toast(stored ? 'Transaction completed successfully' : 'Transaction completed (not saved: storage unavailable)', stored ? '' : 'error');
+    } finally {
+      saving = false;
+    }
   }
 
   RENDER.success = function () {
@@ -489,6 +491,68 @@
       '<hr class="rc-rule">' +
       '<p class="rc-foot">Thank you for your purchase!</p>';
   };
+
+  /* =========================================================
+     SALES HISTORY — reads saved sales back from the database
+     ========================================================= */
+  let historyRows = [];
+  let returnScreen = 'order';
+
+  function openHistory() {
+    if (state.busy || saving) return;
+    if (state.screen !== 'history') returnScreen = state.screen;
+    go('history');
+  }
+
+  const sameDay = (a, b) => a.toDateString() === b.toDateString();
+  const fmtDateTime = (d) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) + ' · ' +
+    d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+
+  RENDER.history = async function () {
+    $('history-body').innerHTML = '<tr><td colspan="5" class="muted">Loading…</td></tr>';
+    historyRows = await KioskDB.listTransactions();
+    if (state.screen !== 'history') return;
+
+    const today = historyRows.filter((t) => sameDay(t.date, new Date()));
+    $('hist-today-count').textContent = String(today.length);
+    $('hist-today-total').textContent = money(today.reduce((sum, t) => sum + t.total, 0));
+    $('hist-all-count').textContent = String(historyRows.length);
+    $('hist-all-total').textContent = money(historyRows.reduce((sum, t) => sum + t.total, 0));
+    $('btn-export').disabled = historyRows.length === 0;
+
+    if (historyRows.length === 0) {
+      $('history-body').innerHTML = '<tr><td colspan="5" class="muted">No sales recorded yet. Completed transactions will appear here.</td></tr>';
+      return;
+    }
+    $('history-body').innerHTML = historyRows.map((t) =>
+      '<tr><td class="mono">' + esc(t.number) + '</td><td>' + fmtDateTime(t.date) + '</td><td>' + esc(t.method) + '</td>' +
+      '<td class="qty">' + itemCount(t.items) + '</td><td class="num sub">' + money(t.total) + '</td></tr>'
+    ).join('');
+  };
+
+  // Download all saved sales as a CSV file (opens in Excel or Google Sheets).
+  function exportCsv() {
+    if (historyRows.length === 0) return;
+    const cell = (v) => '"' + String(v).replace(/"/g, '""') + '"';
+    const header = ['Transaction No.', 'Date', 'Time', 'Payment method', 'Items', 'Total', 'Amount paid', 'Change'];
+    const lines = historyRows.map((t) => [
+      t.number,
+      t.date.toLocaleDateString('en-CA'),
+      t.date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
+      t.method,
+      t.items.map((l) => l.qty + ' x ' + l.name).join('; '),
+      t.total.toFixed(2), t.amountPaid.toFixed(2), t.change.toFixed(2)
+    ].map(cell).join(','));
+    const blob = new Blob(['\ufeff' + [header.map(cell).join(',')].concat(lines).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'campus-store-sales-' + new Date().toLocaleDateString('en-CA') + '.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast('Sales exported');
+  }
 
   /* =========================================================
      STEP 7 — NEW TRANSACTION (full reset)
@@ -534,6 +598,9 @@
       case 'process-card': processCard(); break;
       case 'view-receipt': go('receipt'); break;
       case 'new-transaction': newTransaction(); break;
+      case 'open-history': openHistory(); break;
+      case 'close-history': go(returnScreen); break;
+      case 'export-csv': exportCsv(); break;
     }
   });
 
@@ -550,6 +617,13 @@
   fillIcons(document);
   buildKeypad();
   go('order');
+
+  // Load the menu from the database (saves the defaults on first run).
+  KioskDB.requestPersistence();
+  KioskDB.loadProducts(DEFAULT_PRODUCTS).then((list) => {
+    PRODUCTS = list;
+    if (state.screen === 'order') renderOrder();
+  });
 
   // Installable / offline kiosk (PWA). Only works when served over http(s), e.g. GitHub Pages.
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {

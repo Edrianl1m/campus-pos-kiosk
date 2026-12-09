@@ -141,6 +141,22 @@ svg { display: block; }
 .step-mark svg { width: 15px; height: 15px; }
 .step.is-done { background: var(--header-pill); border-color: transparent; color: var(--header-ink); }
 .step.is-current { background: var(--paper); border-color: var(--paper); color: var(--paper-ink); }
+.topbar-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.history-btn {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px;
+  border-radius: 999px; border: 1.5px solid var(--header-line); background: transparent;
+  color: var(--header-ink); font-size: 14px; font-weight: 700;
+}
+.history-btn svg { width: 18px; height: 18px; }
+.history-btn:active { background: var(--header-pill); }
+
+/* ---------- Sales history ---------- */
+.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.stat { padding: 18px 22px; }
+.stat span { display: block; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+.stat strong { display: block; margin-top: 4px; font-size: 28px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.history-table td { padding: 16px 22px; font-size: 17px; }
+.history-table td.mono { font-family: var(--font-mono); font-size: 15px; }
 
 /* ---------- Generic building blocks ---------- */
 .screen { padding: 32px var(--gutter) 40px; }
@@ -449,6 +465,7 @@ svg { display: block; }
   .method-icon { width: 84px; height: 84px; flex: none; }
   .method-icon svg { width: 40px; height: 40px; }
   .method strong { font-size: 24px; }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 640px) {
   :root { --gutter: 16px; --header-h: 128px; }
@@ -466,6 +483,8 @@ svg { display: block; }
   .total-amt, .amt-lg { font-size: 30px; }
   .details div { padding: 14px 16px; }
   .receipt { padding: 24px 18px; }
+  .history-btn-text { display: none; }
+  .stat strong { font-size: 22px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: .01ms !important; animation-duration: 1.5s !important; }
