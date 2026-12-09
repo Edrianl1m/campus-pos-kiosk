@@ -1,68 +1,103 @@
 /* =========================================================
-   KIOSK DATABASE (IndexedDB)
-   A small database built into the browser. No server, no account,
-   and it keeps working offline like the rest of the kiosk.
+   KIOSK DATA LAYER
+   Two places the kiosk can keep its data:
 
-   Object stores ("tables"):
-     products      key: id      the menu (seeded from the default list on first run)
-     transactions  key: number  every completed sale, with its items
-     meta          key: key     counters, e.g. the transaction sequence
+   1. SERVER mode — when the kiosk is served by the Ubuntu server
+      (Apache + PHP + MariaDB, see deploy/). Staff log in, and every
+      sale is saved in the MariaDB database through server/*.php.
 
-   If IndexedDB is unavailable (private mode, blocked storage),
-   every function falls back to memory so the kiosk still works.
+   2. LOCAL mode — when no server is found (e.g. the Vercel preview).
+      Data is kept in the browser's IndexedDB. No login.
+
+   The rest of the app calls the same functions either way.
    ========================================================= */
 (function () {
   'use strict';
 
-  const DB_NAME = 'campus-pos-kiosk';
-  const DB_VERSION = 1;
-  const LEGACY_TXN_KEY = 'campus-store-pos:txn-seq';   // old localStorage counter, migrated once
+  const API = 'server/';
+  let mode = 'local';
 
-  let dbPromise = null;
+  /* ---------- Server (PHP + MariaDB) ---------- */
+
+  class AuthError extends Error {}
+
+  async function api(path, body) {
+    const opts = { credentials: 'same-origin', headers: { Accept: 'application/json' } };
+    if (body) {
+      opts.method = 'POST';
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    let res;
+    try { res = await fetch(API + path, opts); } catch (e) { throw new Error('Cannot reach the server. Check the network.'); }
+    let data = null;
+    if ((res.headers.get('Content-Type') || '').includes('application/json')) data = await res.json().catch(() => null);
+    if (res.status === 401 && path !== 'auth.php') throw new AuthError('Your session ended. Please log in again.');
+    if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || 'Server error (' + res.status + ').');
+    return data;
+  }
+
+  // Detects the server and returns the logged-in user, if any.
+  async function init() {
+    try {
+      const res = await fetch(API + 'auth.php', { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+      const data = (res.headers.get('Content-Type') || '').includes('application/json') ? await res.json() : null;
+      if (data && data.server) {
+        mode = 'server';
+        return { mode, user: data.ok ? data.user : null };
+      }
+    } catch (e) { /* no server: local mode */ }
+    mode = 'local';
+    return { mode, user: null };
+  }
+
+  async function login(username, password) {
+    return (await api('auth.php', { action: 'login', username, password })).user;
+  }
+  async function logout() {
+    try { await api('auth.php', { action: 'logout' }); } catch (e) { /* already logged out */ }
+  }
+
+  const fromServer = (t) => ({ ...t, date: new Date(t.date) });
+
+  /* ---------- Local (IndexedDB) ---------- */
+
+  const DB_NAME = 'campus-pos-kiosk';
+  const LEGACY_TXN_KEY = 'campus-store-pos:txn-seq';   // old localStorage counter, migrated once
   const memory = { products: null, transactions: [], seq: 0 };
+  let dbPromise = null;
 
   function open() {
     if (dbPromise) return dbPromise;
     dbPromise = new Promise((resolve, reject) => {
       if (!('indexedDB' in window)) { reject(new Error('IndexedDB not supported')); return; }
-      const req = indexedDB.open(DB_NAME, DB_VERSION);
+      const req = indexedDB.open(DB_NAME, 1);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains('products')) db.createObjectStore('products', { keyPath: 'id' });
-        if (!db.objectStoreNames.contains('transactions')) {
-          const t = db.createObjectStore('transactions', { keyPath: 'number' });
-          t.createIndex('date', 'date');
-        }
+        if (!db.objectStoreNames.contains('transactions')) db.createObjectStore('transactions', { keyPath: 'number' }).createIndex('date', 'date');
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'key' });
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
       req.onblocked = () => reject(new Error('Database blocked'));
     });
-    dbPromise.catch(() => {});   // callers handle the fallback
+    dbPromise.catch(() => {});
     return dbPromise;
   }
-
-  // Wraps a request or transaction in a promise.
-  const done = (req) => new Promise((resolve, reject) => {
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
+  const done = (req) => new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
   const committed = (tx) => new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
   });
 
-  /* ---------- Products ---------- */
-
-  // Returns the menu from the database. On first run, saves the defaults.
-  async function loadProducts(defaults) {
+  async function localProducts(defaults) {
     try {
       const db = await open();
       const all = await done(db.transaction('products').objectStore('products').getAll());
       if (all.length > 0) {
-        const order = defaults.map((p) => p.id);   // keep the original display order
+        const order = defaults.map((p) => p.id);
         return all.sort((a, b) => (order.indexOf(a.id) + 1 || 999) - (order.indexOf(b.id) + 1 || 999));
       }
       const tx = db.transaction('products', 'readwrite');
@@ -75,10 +110,7 @@
     }
   }
 
-  /* ---------- Transaction numbers ---------- */
-
-  // Next number in the sequence, stored in the database so it survives reloads.
-  async function nextSequence() {
+  async function localNextSeq() {
     let legacy = 0;
     try { legacy = parseInt(localStorage.getItem(LEGACY_TXN_KEY), 10) || 0; } catch (e) { /* ignore */ }
     try {
@@ -89,19 +121,14 @@
       const seq = Math.max(row ? row.value : 0, legacy, memory.seq) + 1;
       store.put({ key: 'txnSeq', value: seq });
       await committed(tx);
-      memory.seq = seq;
-      return seq;
+      return (memory.seq = seq);
     } catch (e) {
-      memory.seq = Math.max(memory.seq, legacy) + 1;
-      return memory.seq;
+      return (memory.seq = Math.max(memory.seq, legacy) + 1);
     }
   }
 
-  /* ---------- Sales ---------- */
-
-  // Saves a completed sale. Returns true if it reached the database.
-  async function saveTransaction(t) {
-    const record = { ...t, date: t.date.toISOString(), items: t.items.map((l) => ({ ...l })) };
+  async function localSave(t) {
+    const record = { ...t, date: t.date.toISOString() };
     try {
       const db = await open();
       const tx = db.transaction('transactions', 'readwrite');
@@ -114,35 +141,64 @@
     }
   }
 
-  // All saved sales, newest first, with dates turned back into Date objects.
-  async function listTransactions() {
+  async function localList() {
     let rows;
     try {
       const db = await open();
-      rows = await done(db.transaction('transactions').objectStore('transactions').getAll());
-      rows = rows.concat(memory.transactions);
+      rows = (await done(db.transaction('transactions').objectStore('transactions').getAll())).concat(memory.transactions);
     } catch (e) {
       rows = memory.transactions.slice();
     }
-    return rows
-      .map((r) => ({ ...r, date: new Date(r.date) }))
-      .sort((a, b) => b.date - a.date);
+    return rows.map((r) => ({ ...r, date: new Date(r.date) })).sort((a, b) => b.date - a.date);
   }
 
-  async function clearTransactions() {
-    memory.transactions = [];
-    try {
-      const db = await open();
-      const tx = db.transaction('transactions', 'readwrite');
-      tx.objectStore('transactions').clear();
-      await committed(tx);
-    } catch (e) { /* nothing stored */ }
+  /* ---------- Public functions (same for both modes) ---------- */
+
+  async function loadProducts(defaults) {
+    if (mode === 'server') {
+      const list = (await api('products.php')).products;
+      // Photos/icons fall back to the defaults if the database row has none.
+      return list.map((p) => ({ ...(defaults.find((d) => d.id === p.id) || {}), ...p }));
+    }
+    return localProducts(defaults);
   }
 
-  // Asks the browser not to evict the database when space runs low.
+  // Records a completed sale and returns the saved transaction.
+  // sale = { method: 'cash'|'qr'|'card', amountPaid, items: [{id, name, price, qty}], total }
+  async function recordSale(sale) {
+    if (mode === 'server') {
+      const res = await api('sales.php', {
+        method: sale.method,
+        amountPaid: sale.amountPaid,
+        items: sale.items.map((l) => ({ id: l.id, qty: l.qty }))
+      });
+      return { ...fromServer(res.sale), saved: true };
+    }
+    const seq = await localNextSeq();
+    const t = {
+      number: 'TXN-' + new Date().getFullYear() + '-' + String(seq).padStart(5, '0'),
+      date: new Date(),
+      method: sale.method,
+      items: sale.items.map((l) => ({ ...l })),
+      total: sale.total,
+      amountPaid: sale.amountPaid,
+      change: sale.amountPaid - sale.total
+    };
+    t.saved = await localSave(t);
+    return t;
+  }
+
+  async function listTransactions() {
+    if (mode === 'server') return (await api('sales.php')).sales.map(fromServer);
+    return localList();
+  }
+
   function requestPersistence() {
-    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    if (mode === 'local' && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   }
 
-  window.KioskDB = { loadProducts, nextSequence, saveTransaction, listTransactions, clearTransactions, requestPersistence };
+  window.KioskDB = {
+    init, login, logout, loadProducts, recordSale, listTransactions, requestPersistence, AuthError,
+    get mode() { return mode; }
+  };
 })();

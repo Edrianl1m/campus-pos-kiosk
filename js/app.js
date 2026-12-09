@@ -3,8 +3,9 @@
 
   /* =========================================================
      DATA
-     Default menu. On first run it is saved to the kiosk database
-     (js/db.js, IndexedDB); after that the menu is read from there.
+     Default menu. On the Ubuntu server the menu comes from the
+     MariaDB products table; without a server it is kept in the
+     browser's IndexedDB (see js/db.js).
      ========================================================= */
   // Product photos live in images/products/. If a photo is missing, the card shows its icon instead.
   const DEFAULT_PRODUCTS = [
@@ -67,12 +68,7 @@
     return { ok: true, amount, change: amount - total };   // Change = Amount Paid − Total
   }
 
-  // Sequential transaction numbers (TXN-2026-00001, -00002, …).
-  // The counter lives in the kiosk database so numbers stay unique across reloads.
-  async function nextTransactionNumber() {
-    const seq = await KioskDB.nextSequence();
-    return 'TXN-' + new Date().getFullYear() + '-' + String(seq).padStart(5, '0');
-  }
+  const methodName = (m) => METHOD_NAMES[m] || m;
 
   /* =========================================================
      ICONS (inline SVG, no external files)
@@ -156,7 +152,7 @@
     order: [0, 0], review: [1, 1],
     method: [2, 2], cash: [2, 2], qr: [2, 2], card: [2, 2],
     success: [3, -1], receipt: [3, 3],
-    history: [0, -1]
+    history: [0, -1], login: [0, -1]
   };
   const RENDER = {};
 
@@ -164,6 +160,7 @@
     state.screen = screen;
     document.querySelectorAll('main > .screen').forEach((sec) => { sec.hidden = sec.id !== 'screen-' + screen; });
     renderSteps();
+    renderSession();
     if (RENDER[screen]) RENDER[screen]();
     window.scrollTo(0, 0);
     const h = $('screen-' + screen).querySelector('h1');
@@ -178,6 +175,71 @@
       return '<li class="step ' + cls + '"' + (i === cur ? ' aria-current="step"' : '') + '>' +
         '<span class="step-mark">' + mark + '</span><span class="step-text">' + label + '</span></li>';
     }).join('');
+  }
+
+  /* =========================================================
+     STAFF LOGIN (server mode only)
+     ========================================================= */
+  let currentUser = null;
+
+  function renderSession() {
+    const onLogin = state.screen === 'login';
+    $('steps').hidden = onLogin;
+    $('btn-history').hidden = onLogin;
+    $('session').hidden = !currentUser || onLogin;
+    if (currentUser) $('session-name').textContent = currentUser.name;
+  }
+
+  RENDER.login = function () {
+    $('login-error').hidden = true;
+    $('login-password').value = '';
+    setTimeout(() => $('login-username').focus(), 0);
+  };
+
+  async function submitLogin(e) {
+    e.preventDefault();
+    if (state.busy) return;
+    const username = $('login-username').value.trim();
+    const password = $('login-password').value;
+    if (!username || !password) { showLoginError('Enter your username and password.'); return; }
+    state.busy = true;
+    $('login-submit').disabled = true;
+    try {
+      currentUser = await KioskDB.login(username, password);
+      PRODUCTS = await KioskDB.loadProducts(DEFAULT_PRODUCTS);
+      state.busy = false;
+      go(state.cart.length ? 'review' : 'order');
+      toast('Welcome, ' + currentUser.name);
+    } catch (err) {
+      showLoginError(err.message);
+    } finally {
+      state.busy = false;
+      $('login-submit').disabled = false;
+    }
+  }
+  function showLoginError(message) {
+    $('login-error-text').textContent = message;
+    $('login-error').hidden = false;
+  }
+
+  async function logout() {
+    if (state.busy || saving) return;
+    await KioskDB.logout();
+    currentUser = null;
+    state.cart = [];
+    state.transaction = null;
+    go('login');
+    toast('Logged out');
+  }
+
+  // Session expired on the server: keep the order and ask for the login again.
+  function handleAuthError(err) {
+    if (!(err instanceof KioskDB.AuthError)) return false;
+    currentUser = null;
+    state.busy = false;
+    go('login');
+    showLoginError(err.message);
+    return true;
   }
 
   /* =========================================================
@@ -434,18 +496,21 @@
     if (saving || state.cart.length === 0 || amountPaid < total) return;   // safety net: never record an invalid or double sale
     saving = true;
     try {
-      state.transaction = {
-        number: await nextTransactionNumber(),
-        date: new Date(),
-        method: METHOD_NAMES[method],
-        items: state.cart.map((l) => ({ ...l })),
-        total,
+      // The database saves the sale and returns the official record (number, date, totals).
+      state.transaction = await KioskDB.recordSale({
+        method,
         amountPaid,
-        change: amountPaid - total     // QR and card: paid = total, so change = ₱0.00
-      };
-      const stored = await KioskDB.saveTransaction(state.transaction);   // record the sale in the database
+        total,
+        items: state.cart.map((l) => ({ ...l }))     // change = paid - total; QR and card: paid = total
+      });
       go('success');
-      toast(stored ? 'Transaction completed successfully' : 'Transaction completed (not saved: storage unavailable)', stored ? '' : 'error');
+      toast(state.transaction.saved ? 'Transaction completed successfully' : 'Transaction completed (not saved: storage unavailable)',
+        state.transaction.saved ? '' : 'error');
+    } catch (err) {
+      if (!handleAuthError(err)) {
+        toast(err.message, 'error');
+        if (RENDER[state.screen]) RENDER[state.screen]();   // re-enable the payment buttons
+      }
     } finally {
       saving = false;
     }
@@ -456,7 +521,7 @@
     const row = (k, v, cls) => '<div><dt>' + k + '</dt><dd' + (cls ? ' class="' + cls + '"' : '') + '>' + v + '</dd></div>';
     $('success-details').innerHTML =
       row('Transaction No.', t.number, 'mono') +
-      row('Payment method', t.method) +
+      row('Payment method', methodName(t.method)) +
       row('Transaction amount', money(t.total)) +
       row('Amount paid', money(t.amountPaid)) +
       row('Change', money(t.change), 'change');
@@ -475,6 +540,7 @@
       '<hr class="rc-rule">' +
       row('Transaction No.', t.number) +
       row('Date', date + ' · ' + time) +
+      (t.cashier ? row('Cashier', esc(t.cashier)) : '') +
       '<hr class="rc-rule">' +
       '<div class="rc-row rc-label"><span>Item</span><span>Subtotal</span></div>' +
       t.items.map((l) =>
@@ -484,7 +550,7 @@
       '<hr class="rc-rule">' +
       row('TOTAL', money(t.total), 'rc-total') +
       '<div style="height:10px"></div>' +
-      row('Payment method', t.method) +
+      row('Payment method', methodName(t.method)) +
       row('Amount paid', money(t.amountPaid)) +
       row('Change', money(t.change)) +
       row('Status', '<span class="rc-status">Payment Successful</span>') +
@@ -499,7 +565,7 @@
   let returnScreen = 'order';
 
   function openHistory() {
-    if (state.busy || saving) return;
+    if (state.busy || saving || state.screen === 'login') return;
     if (state.screen !== 'history') returnScreen = state.screen;
     go('history');
   }
@@ -510,7 +576,12 @@
 
   RENDER.history = async function () {
     $('history-body').innerHTML = '<tr><td colspan="5" class="muted">Loading…</td></tr>';
-    historyRows = await KioskDB.listTransactions();
+    try {
+      historyRows = await KioskDB.listTransactions();
+    } catch (err) {
+      if (!handleAuthError(err)) $('history-body').innerHTML = '<tr><td colspan="5" class="muted">' + esc(err.message) + '</td></tr>';
+      return;
+    }
     if (state.screen !== 'history') return;
 
     const today = historyRows.filter((t) => sameDay(t.date, new Date()));
@@ -525,7 +596,7 @@
       return;
     }
     $('history-body').innerHTML = historyRows.map((t) =>
-      '<tr><td class="mono">' + esc(t.number) + '</td><td>' + fmtDateTime(t.date) + '</td><td>' + esc(t.method) + '</td>' +
+      '<tr><td class="mono">' + esc(t.number) + '</td><td>' + fmtDateTime(t.date) + '</td><td>' + esc(methodName(t.method)) + '</td>' +
       '<td class="qty">' + itemCount(t.items) + '</td><td class="num sub">' + money(t.total) + '</td></tr>'
     ).join('');
   };
@@ -534,12 +605,13 @@
   function exportCsv() {
     if (historyRows.length === 0) return;
     const cell = (v) => '"' + String(v).replace(/"/g, '""') + '"';
-    const header = ['Transaction No.', 'Date', 'Time', 'Payment method', 'Items', 'Total', 'Amount paid', 'Change'];
+    const header = ['Transaction No.', 'Date', 'Time', 'Payment method', 'Cashier', 'Items', 'Total', 'Amount paid', 'Change'];
     const lines = historyRows.map((t) => [
       t.number,
       t.date.toLocaleDateString('en-CA'),
       t.date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }),
-      t.method,
+      methodName(t.method),
+      t.cashier || '',
       t.items.map((l) => l.qty + ' x ' + l.name).join('; '),
       t.total.toFixed(2), t.amountPaid.toFixed(2), t.change.toFixed(2)
     ].map(cell).join(','));
@@ -601,6 +673,7 @@
       case 'open-history': openHistory(); break;
       case 'close-history': go(returnScreen); break;
       case 'export-csv': exportCsv(); break;
+      case 'logout': logout(); break;
     }
   });
 
@@ -616,17 +689,34 @@
   /* ---------- Start ---------- */
   fillIcons(document);
   buildKeypad();
+  $('login-form').addEventListener('submit', submitLogin);
   go('order');
 
-  // Load the menu from the database (saves the defaults on first run).
-  KioskDB.requestPersistence();
-  KioskDB.loadProducts(DEFAULT_PRODUCTS).then((list) => {
-    PRODUCTS = list;
+  // Find the server. With a server, staff must log in; without one, data stays in this browser.
+  KioskDB.init().then(async ({ mode, user }) => {
+    setupOfflineCache(mode);
+    currentUser = user;
+    if (mode === 'server' && !user) { go('login'); return; }
+    KioskDB.requestPersistence();
+    try {
+      PRODUCTS = await KioskDB.loadProducts(DEFAULT_PRODUCTS);
+    } catch (err) {
+      if (handleAuthError(err)) return;
+      toast(err.message, 'error');
+    }
     if (state.screen === 'order') renderOrder();
+    renderSession();
   });
 
-  // Installable / offline kiosk (PWA). Only works when served over http(s), e.g. GitHub Pages.
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+  // Installable / offline kiosk (PWA) — only without a server. On the Ubuntu server the offline
+  // cache is turned off, so stopping Apache really takes the site down (and sales always reach the database).
+  function setupOfflineCache(mode) {
+    if (!('serviceWorker' in navigator) || !location.protocol.startsWith('http')) return;
+    if (mode === 'local') {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    } else {
+      navigator.serviceWorker.getRegistrations().then((regs) => regs.forEach((r) => r.unregister())).catch(() => {});
+      if (window.caches) caches.keys().then((keys) => keys.forEach((k) => caches.delete(k))).catch(() => {});
+    }
   }
 })();

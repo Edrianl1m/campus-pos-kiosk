@@ -2,3 +2,6 @@
 Thumbs.db
 .vscode/
 node_modules/
+
+# Server secrets (database password)
+server/config.php

@@ -150,6 +150,21 @@ svg { display: block; }
 .history-btn svg { width: 18px; height: 18px; }
 .history-btn:active { background: var(--header-pill); }
 
+.session { display: flex; align-items: center; gap: 10px; }
+.session[hidden], .steps[hidden], .history-btn[hidden] { display: none; }
+.session-name { font-size: 14px; font-weight: 700; color: var(--header-ink); }
+
+/* ---------- Staff login ---------- */
+.login-card { max-width: 520px; margin: 24px auto; padding: 36px; display: flex; flex-direction: column; gap: 20px; }
+.login-card .lede { margin: -8px 0 0; }
+.login-field { display: flex; flex-direction: column; gap: 8px; }
+.login-field .field-label { margin: 0; }
+.login-field input {
+  min-height: 60px; padding: 0 18px; font: inherit; font-size: 20px;
+  border: 2px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink);
+}
+.login-field input:focus { border-color: var(--accent); outline: none; }
+
 /* ---------- Sales history ---------- */
 .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
 .stat { padding: 18px 22px; }

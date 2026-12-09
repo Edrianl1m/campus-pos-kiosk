@@ -1,0 +1,4 @@
+# Never serve the config or helper files directly.
+<FilesMatch "^(config|config\.sample|bootstrap)\.php$">
+  Require all denied
+</FilesMatch>

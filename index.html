@@ -23,11 +23,29 @@
     </div>
     <div class="topbar-right">
       <ol class="steps" id="steps" aria-label="Checkout progress"></ol>
-      <button class="history-btn" data-action="open-history" aria-label="Sales history"><span data-icon="history"></span><span class="history-btn-text">Sales</span></button>
+      <button class="history-btn" id="btn-history" data-action="open-history" aria-label="Sales history"><span data-icon="history"></span><span class="history-btn-text">Sales</span></button>
+      <div class="session" id="session" hidden>
+        <span class="session-name" id="session-name"></span>
+        <button class="history-btn" data-action="logout">Log out</button>
+      </div>
     </div>
   </header>
 
   <main>
+    <!-- STAFF LOGIN (only when served by the kiosk server) -->
+    <section id="screen-login" class="screen" hidden>
+      <form class="panel login-card" id="login-form" novalidate>
+        <h1 class="h1" tabindex="-1">Staff login</h1>
+        <p class="lede">Log in to open the kiosk. Sales are recorded under your name.</p>
+        <label class="login-field"><span class="field-label small">Username</span>
+          <input id="login-username" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" required></label>
+        <label class="login-field"><span class="field-label small">Password</span>
+          <input id="login-password" name="password" type="password" autocomplete="current-password" required></label>
+        <div id="login-error" class="alert" role="alert" hidden><span data-icon="alert"></span><div><strong id="login-error-text"></strong></div></div>
+        <button class="btn btn-accent btn-xl" id="login-submit" type="submit">Log in</button>
+      </form>
+    </section>
+
     <!-- STEP 1: Item selection + cart -->
     <section id="screen-order" class="screen screen-order" aria-labelledby="order-title">
       <div class="order-layout">
@@ -229,7 +247,7 @@
     <section id="screen-history" class="screen" hidden>
       <div class="narrow">
         <h1 class="h1" tabindex="-1">Sales history</h1>
-        <p class="lede">Every completed transaction is saved on this kiosk, even after a reload or while offline.</p>
+        <p class="lede">Every completed transaction is saved in the kiosk database.</p>
         <div class="stats">
           <div class="panel stat"><span>Sales today</span><strong id="hist-today-count">0</strong></div>
           <div class="panel stat"><span>Revenue today</span><strong id="hist-today-total">₱0.00</strong></div>

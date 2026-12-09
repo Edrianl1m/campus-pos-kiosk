@@ -3,7 +3,9 @@
 Touchscreen self-service Point of Sale kiosk for a small campus food and merchandise outlet.
 IT415 – Application Development and Emerging Technologies, Practical Examination.
 
-**Live app:** https://campus-pos-kiosk.vercel.app/
+**Live app (preview, no server):** https://campus-pos-kiosk.vercel.app/
+
+**IT414 server deployment (Ubuntu + Apache + MariaDB + PHP):** see [docs/DEMO-GUIDE.md](docs/DEMO-GUIDE.md).
 
 ## Transaction flow
 
@@ -41,18 +43,31 @@ IT415 – Application Development and Emerging Technologies, Practical Examinati
 
 ## Technology and data storage
 
-- Plain HTML, CSS and JavaScript. No framework, no build step, no backend.
-- **Database: IndexedDB** (built into the browser), wrapped in `js/db.js`. No server or account needed, and it works offline.
+- Frontend: plain HTML, CSS and JavaScript. No framework, no build step.
+- `js/db.js` picks where data is kept:
+  - **Server mode** (on the Ubuntu server): staff log in, and every sale is saved in **MariaDB** through the PHP API in `server/`. The server recomputes prices and totals from the `products` table, so the browser can't change what a sale is worth.
+  - **Local mode** (no server, e.g. the Vercel preview): no login; data is kept in the browser's **IndexedDB**.
 
-  | Object store   | Key      | Holds                                                    |
-  | -------------- | -------- | -------------------------------------------------------- |
-  | `products`     | `id`     | The menu. Seeded from the defaults in `js/app.js` on first run |
-  | `transactions` | `number` | Every completed sale: date, method, items, total, paid, change |
-  | `meta`         | `key`    | The transaction counter (`TXN-YYYY-00001`, `-00002`, …)  |
+### MariaDB tables (`database/schema.sql`)
 
-- Each completed sale is copied into its own transaction record and saved, so the receipt always shows what was actually paid and the sale stays in the history.
-- Data is stored per device and per browser. Clearing the browser's site data erases it, so export the CSV regularly. If storage is blocked, the kiosk still works and keeps sales in memory for that session.
-- To inspect the data: browser DevTools → Application → IndexedDB → `campus-pos-kiosk`.
+| Table               | Holds                                                         |
+| ------------------- | ------------------------------------------------------------- |
+| `users`             | Staff logins (bcrypt password hashes), name, role             |
+| `products`          | The menu and prices                                           |
+| `transactions`      | Each sale: number, cashier, method, total, amount paid, change, time |
+| `transaction_items` | The items in each sale, with the price at the time of sale    |
+
+The app connects as its own user `kiosk_app`, which can only read and write data in `campus_kiosk` (no root, no DROP).
+
+### Server API (`server/`)
+
+| Endpoint        | Method | Does                                       |
+| --------------- | ------ | ------------------------------------------ |
+| `auth.php`      | GET    | Who is logged in (401 if nobody)           |
+| `auth.php`      | POST   | `{action: "login" \| "logout", ...}`       |
+| `products.php`  | GET    | Active menu                                |
+| `sales.php`     | GET    | Recent sales with items                    |
+| `sales.php`     | POST   | Save a sale `{method, amountPaid, items:[{id, qty}]}` |
 - Installable Progressive Web App (`manifest.webmanifest`, `sw.js`). It opens full-screen like a kiosk and keeps working offline once loaded.
 
 ## Project structure
@@ -60,8 +75,12 @@ IT415 – Application Development and Emerging Technologies, Practical Examinati
 ```
 index.html            Screens (markup only)
 css/style.css         Layout, touch sizing, light/dark theme
-js/db.js              Kiosk database (IndexedDB): products, sales, counter
-js/app.js             Products, cart, calculations, payments, receipt, sales history
+js/db.js              Data layer: server (MariaDB) or local (IndexedDB)
+js/app.js             Products, cart, calculations, payments, receipt, login, sales history
+server/               PHP API (login, products, sales); config.php is created on the server
+database/schema.sql   MariaDB tables and menu
+deploy/               Ubuntu setup script and staff-login tool
+docs/DEMO-GUIDE.md    VM setup, 5-proof demo script, PDF checklist
 manifest.webmanifest  PWA settings (full-screen kiosk)
 sw.js                 Offline cache
 vercel.json           Vercel hosting settings
